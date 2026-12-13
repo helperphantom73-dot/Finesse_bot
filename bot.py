@@ -288,7 +288,7 @@ def main():
     print("ربات متصل شد:", me["result"]["username"])
     print("Groq:", "فعال" if GROQ_API_KEY else "کلید ندارد",
           "| Gemini:", "فعال" if GEMINI_API_KEY else "کلید ندارد")
-        load_groq_models()
+ load_groq_models()
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
         r = tg("sendMessage", chat_id=ADMIN_ID, text="✅ ربات روشن شد")
         print("پیام به ادمین:", "ارسال شد" if r.get("ok") else r.get("description"))
