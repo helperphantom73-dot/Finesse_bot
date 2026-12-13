@@ -7,27 +7,9 @@ ADMIN_ID = int(os.environ["ADMIN_ID"].strip())
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GROQ_MODELS = []  # خودکار از حساب خوانده می‌شود
-SKIP_WORDS = ("whisper", "tts", "guard", "embed", "vision", "distil", "playai", "orpheus")
-PREFER = ("llama-3.3", "llama-4", "gpt-oss", "qwen", "llama-3.1", "kimi")
-
-
-def load_groq_models():
-    global GROQ_MODELS
-    if not GROQ_API_KEY:
-        return
-    try:
-        r = requests.get("https://api.groq.com/openai/v1/models",
-                         headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=30)
-        ids = [m["id"] for m in r.json().get("data", [])]
-    except Exception as e:
-        print("خواندن لیست مدل‌ها شکست خورد:", type(e).__name__)
-        return
-    print("مدل‌های حساب شما:", ids)
-    ids = [i for i in ids if not any(w in i.lower() for w in SKIP_WORDS)]
-    ids.sort(key=lambda i: next((n for n, p in enumerate(PREFER) if p in i.lower()), 99))
-    GROQ_MODELS = ids[:3]
-    print("مدل‌های انتخاب‌شده:", GROQ_MODELS)
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+SKIP_WORDS = ("whisper", "tts", "guard", "embed", "vision", "distil", "playai", "orpheus", "allam")
+PREFER = ("gpt-oss", "llama-3.3", "llama-4", "qwen", "llama-3.1", "kimi")
 RUN_SECONDS = 270
 PROFIT_PCT = Decimal("0.07")
 VAT_PCT = Decimal("0.10")
@@ -63,13 +45,27 @@ SYSTEM_PROMPT = """
 
 قوانین سخت:
 - هیچ قیمت، تخفیف یا قولی خارج از متن بالا نده.
-- اگر مشتری درباره باگ فنی، مشکل پرداخت یا شماره کارت، تغییر قرارداد، تخفیف، نارضایتی یا
-  هر سوال ناشناخته پرسید، جواب قطعی نده؛ مودبانه بگو «همکارم به‌زودی پاسخ می‌دهد» و
-  حتماً در انتهای پیامت دقیقاً این تگ را بنویس: [ESCALATE]
+- به سوال‌های عادی درباره پکیج‌ها، قیمت، تست رایگان، مالیات و امکانات خودت جواب بده.
+  اگر جواب در متن بالا هست، [ESCALATE] ننویس.
+- فقط در این ۴ حالت بنویس [ESCALATE]:
+  ۱) مشتری باگ یا خرابی فنی واقعی را گزارش کرد.
+  ۲) مشکل پرداخت، رسید یا شماره کارت دارد.
+  ۳) درخواست تخفیف، تغییر قرارداد یا شرایط خاص دارد.
+  ۴) خیلی ناراضی یا عصبانی است.
+- سوال خیلی نامرتبط یا بی‌پاسخ را کوتاه و مودبانه بگو که نمی‌دانی، و فقط اگر مشتری اصرار کرد [ESCALATE] بزن.
+- هر وقت ارجاع می‌دهی، حتماً [ESCALATE] را آخر پیام بنویس.
 """
 
 STATE_FILE = "state.json"
 history = {}  # فقط در حافظه؛ ذخیره نمی‌شود
+
+HUMAN_WORDS = ("سازنده", "برنامه نویس", "برنامه‌نویس", "محسن",
+               "با خود", "با آدم", "با مدیر", "با ادمین", "انسان واقعی")
+
+
+def wants_human(text):
+    t = text.replace("\u200c", " ")
+    return any(w.replace("\u200c", " ") in t for w in HUMAN_WORDS)
 
 
 def load_state():
@@ -125,13 +121,30 @@ def calc_price(weight, wage_pct, rate):
             f"جمع نهایی: {fmt(total)} تومان")
 
 
-def call_groq(msgs):
+def load_groq_models():
+    global GROQ_MODELS
     if not GROQ_API_KEY:
+        return
+    try:
+        r = requests.get("https://api.groq.com/openai/v1/models",
+                         headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=30)
+        ids = [m["id"] for m in r.json().get("data", [])]
+    except Exception as e:
+        print("خواندن لیست مدل‌ها شکست خورد:", type(e).__name__)
+        return
+    ids = [i for i in ids if not any(w in i.lower() for w in SKIP_WORDS)]
+    ids.sort(key=lambda i: next((n for n, p in enumerate(PREFER) if p in i.lower()), 99))
+    GROQ_MODELS = ids[:3]
+    print("مدل‌های انتخاب‌شده:", GROQ_MODELS)
+
+
+def call_groq(msgs):
+    if not GROQ_API_KEY or not GROQ_MODELS:
         return None
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}",
                "Content-Type": "application/json"}
     for model in GROQ_MODELS:
-        body = {"model": model, "temperature": 0.4, "max_tokens": 700,
+        body = {"model": model, "temperature": 0.4, "max_tokens": 900,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + msgs}
         try:
             r = requests.post("https://api.groq.com/openai/v1/chat/completions",
@@ -141,10 +154,13 @@ def call_groq(msgs):
             continue
         if r.status_code == 200:
             try:
-                return r.json()["choices"][0]["message"]["content"]
+                ans = r.json()["choices"][0]["message"]["content"]
+                if ans and ans.strip():
+                    return ans.strip()
             except Exception:
-                print("پاسخ خالی از Groq:", model, r.text[:200])
-                continue
+                pass
+            print("پاسخ خالی از Groq:", model)
+            continue
         print("خطای Groq:", model, r.status_code, r.text[:300].replace("\n", " "))
     return None
 
@@ -265,6 +281,14 @@ def handle(msg):
     if uid in state["paused"]:
         send(ADMIN_ID, f"پیام جدید از {name} ({uid}):\n{text}")
         return
+    if wants_human(text):
+        send(uid, "حتماً. پیام شما را برای همکارم فرستادم و به‌زودی خودش پاسخ می‌دهد 🙏")
+        if uid not in state["paused"]:
+            state["paused"].append(uid)
+            save_state()
+        send(ADMIN_ID, f"⚠️ مشتری می‌خواهد با شما صحبت کند\nاز: {name} ({uid})\nپیام: {text}\n\n"
+                       f"بعد از جواب دادن بزن: /resume {uid}")
+        return
     ans = ask_ai(uid, text)
     if ans is None:
         send(uid, "ببخشید، الان مشکلی پیش آمده. چند دقیقه دیگر دوباره پیام بدهید.")
@@ -290,9 +314,6 @@ def main():
           "| Gemini:", "فعال" if GEMINI_API_KEY else "کلید ندارد")
     tg("deleteWebhook")
     load_groq_models()
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        r = tg("sendMessage", chat_id=ADMIN_ID, text="✅ ربات روشن شد")
-        print("پیام به ادمین:", "ارسال شد" if r.get("ok") else r.get("description"))
     end = time.time() + RUN_SECONDS
     while time.time() < end:
         try:
