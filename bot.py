@@ -5,7 +5,7 @@ from decimal import Decimal
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 ADMIN_ID = int(os.environ["ADMIN_ID"].strip())
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
-GEMINI_MODEL = "gemini-2.5-flash"   # اگر خطای مدل داد، اسم مدل جدید را از سایت گوگل بگذار
+MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
 RUN_SECONDS = 270
 PROFIT_PCT = Decimal("0.07")
 VAT_PCT = Decimal("0.10")
@@ -47,7 +47,7 @@ SYSTEM_PROMPT = """
 """
 
 STATE_FILE = "state.json"
-history = {}  # فقط در حافظه؛ ذخیره نمی‌شود
+history = {}
 
 
 def load_state():
@@ -109,19 +109,26 @@ def ask_ai(uid, text):
     del h[:-12]
     while h and h[0]["role"] != "user":
         h.pop(0)
-    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}")
     body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]}, "contents": h}
-    try:
-        r = requests.post(url, json=body, timeout=60)
-        r.raise_for_status()
-        ans = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as e:
-        h.pop()
-        print("خطای AI:", type(e).__name__, str(e)[:120].replace(GEMINI_API_KEY, "***"))
-        return None
-    h.append({"role": "model", "parts": [{"text": ans}]})
-    return ans
+    headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+    for model in MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            r = requests.post(url, json=body, headers=headers, timeout=60)
+        except Exception as e:
+            print("خطای شبکه AI:", model, type(e).__name__)
+            continue
+        if r.status_code == 200:
+            try:
+                ans = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                h.append({"role": "model", "parts": [{"text": ans}]})
+                return ans
+            except Exception:
+                print("پاسخ خالی از", model, r.text[:200])
+                continue
+        print("خطای AI:", model, r.status_code, r.text[:400].replace("\n", " "))
+    h.pop()
+    return None
 
 
 def admin_command(text):
@@ -184,9 +191,8 @@ def handle(msg):
     if not text:
         return
     print("پیام رسید از آیدی:", uid)
-    if uid == ADMIN_ID:
-        send(uid, admin_command(text) if text.startswith("/")
-             else "شما ادمین هستید. برای دستورها بزنید /help")
+    if uid == ADMIN_ID and text.startswith("/"):
+        send(uid, admin_command(text))
         return
     name = msg["from"].get("first_name", "")
     username = msg["from"].get("username")
