@@ -4,8 +4,10 @@ from decimal import Decimal
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 ADMIN_ID = int(os.environ["ADMIN_ID"].strip())
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
-MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
 RUN_SECONDS = 270
 PROFIT_PCT = Decimal("0.07")
 VAT_PCT = Decimal("0.10")
@@ -47,7 +49,7 @@ SYSTEM_PROMPT = """
 """
 
 STATE_FILE = "state.json"
-history = {}
+history = {}  # فقط در حافظه؛ ذخیره نمی‌شود
 
 
 def load_state():
@@ -103,32 +105,65 @@ def calc_price(weight, wage_pct, rate):
             f"جمع نهایی: {fmt(total)} تومان")
 
 
-def ask_ai(uid, text):
-    h = history.setdefault(uid, [])
-    h.append({"role": "user", "parts": [{"text": text}]})
-    del h[:-12]
-    while h and h[0]["role"] != "user":
-        h.pop(0)
-    body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]}, "contents": h}
+def call_groq(msgs):
+    if not GROQ_API_KEY:
+        return None
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}",
+               "Content-Type": "application/json"}
+    for model in GROQ_MODELS:
+        body = {"model": model, "temperature": 0.4, "max_tokens": 700,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + msgs}
+        try:
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                              json=body, headers=headers, timeout=60)
+        except Exception as e:
+            print("خطای شبکه Groq:", model, type(e).__name__)
+            continue
+        if r.status_code == 200:
+            try:
+                return r.json()["choices"][0]["message"]["content"]
+            except Exception:
+                print("پاسخ خالی از Groq:", model, r.text[:200])
+                continue
+        print("خطای Groq:", model, r.status_code, r.text[:300].replace("\n", " "))
+    return None
+
+
+def call_gemini(msgs):
+    if not GEMINI_API_KEY:
+        return None
+    contents = [{"role": "user" if m["role"] == "user" else "model",
+                 "parts": [{"text": m["content"]}]} for m in msgs]
+    body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]}, "contents": contents}
     headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
-    for model in MODELS:
+    for model in GEMINI_MODELS:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         try:
             r = requests.post(url, json=body, headers=headers, timeout=60)
         except Exception as e:
-            print("خطای شبکه AI:", model, type(e).__name__)
+            print("خطای شبکه Gemini:", model, type(e).__name__)
             continue
         if r.status_code == 200:
             try:
-                ans = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                h.append({"role": "model", "parts": [{"text": ans}]})
-                return ans
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"]
             except Exception:
-                print("پاسخ خالی از", model, r.text[:200])
                 continue
-        print("خطای AI:", model, r.status_code, r.text[:400].replace("\n", " "))
-    h.pop()
+        print("خطای Gemini:", model, r.status_code)
     return None
+
+
+def ask_ai(uid, text):
+    h = history.setdefault(uid, [])
+    h.append({"role": "user", "content": text})
+    del h[:-12]
+    while h and h[0]["role"] != "user":
+        h.pop(0)
+    ans = call_groq(h) or call_gemini(h)
+    if ans is None:
+        h.pop()
+        return None
+    h.append({"role": "assistant", "content": ans})
+    return ans
 
 
 def admin_command(text):
@@ -190,7 +225,7 @@ def handle(msg):
     text = msg.get("text")
     if not text:
         return
-    print("پیام رسید از آیدی:", uid)
+    print("پیام رسید")
     if uid == ADMIN_ID and text.startswith("/"):
         send(uid, admin_command(text))
         return
@@ -231,6 +266,8 @@ def main():
         print("توکن اشتباه است:", me.get("description"))
         raise SystemExit(1)
     print("ربات متصل شد:", me["result"]["username"])
+    print("Groq:", "فعال" if GROQ_API_KEY else "کلید ندارد",
+          "| Gemini:", "فعال" if GEMINI_API_KEY else "کلید ندارد")
     tg("deleteWebhook")
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
         r = tg("sendMessage", chat_id=ADMIN_ID, text="✅ ربات روشن شد")
