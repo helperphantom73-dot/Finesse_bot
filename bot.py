@@ -2,11 +2,11 @@
 import json, os, time, requests
 from decimal import Decimal
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-ADMIN_ID = int(os.environ["ADMIN_ID"])
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
+ADMIN_ID = int(os.environ["ADMIN_ID"].strip())
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 GEMINI_MODEL = "gemini-2.5-flash"   # اگر خطای مدل داد، اسم مدل جدید را از سایت گوگل بگذار
-RUN_SECONDS = 270                    # مدت گوش دادن در هر اجرا
+RUN_SECONDS = 270
 PROFIT_PCT = Decimal("0.07")
 VAT_PCT = Decimal("0.10")
 
@@ -49,6 +49,7 @@ SYSTEM_PROMPT = """
 STATE_FILE = "state.json"
 history = {}  # فقط در حافظه؛ ذخیره نمی‌شود
 
+
 def load_state():
     s = {}
     if os.path.exists(STATE_FILE):
@@ -62,23 +63,33 @@ def load_state():
             s["whitelist"].append(int(x))
     return s
 
+
 def save_state():
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f)
 
+
 state = load_state()
+
 
 def tg(method, **params):
     r = requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
                       json=params, timeout=45)
     return r.json()
 
+
 def send(chat_id, text, **extra):
+    res = {}
     for i in range(0, len(text), 4000):
-        tg("sendMessage", chat_id=chat_id, text=text[i:i + 4000], **extra)
+        res = tg("sendMessage", chat_id=chat_id, text=text[i:i + 4000], **extra)
+        if not res.get("ok"):
+            print("ارسال ناموفق:", res.get("description"))
+    return res
+
 
 def fmt(n):
     return f"{int(n):,}"
+
 
 def calc_price(weight, wage_pct, rate):
     gold = weight * rate
@@ -90,6 +101,7 @@ def calc_price(weight, wage_pct, rate):
             f"اصل طلا: {fmt(gold)}\nاجرت ({wage_pct}٪): {fmt(wage)}\n"
             f"سود فروشنده: {fmt(profit)}\nمالیات ۱۰٪ (روی اجرت+سود): {fmt(vat)}\n"
             f"جمع نهایی: {fmt(total)} تومان")
+
 
 def ask_ai(uid, text):
     h = history.setdefault(uid, [])
@@ -106,10 +118,11 @@ def ask_ai(uid, text):
         ans = r.json()["candidates"][0]["content"]["parts"][0]["text"]
     except Exception as e:
         h.pop()
-        print("خطای AI:", type(e).__name__)
+        print("خطای AI:", type(e).__name__, str(e)[:120].replace(GEMINI_API_KEY, "***"))
         return None
     h.append({"role": "model", "parts": [{"text": ans}]})
     return ans
+
 
 def admin_command(text):
     p = text.split()
@@ -128,7 +141,8 @@ def admin_command(text):
             save_state()
             return "انجام شد ✅"
         if cmd == "/setrate":
-            state["rate"] = int(p[1]); save_state()
+            state["rate"] = int(p[1])
+            save_state()
             return f"نرخ هر گرم شد {fmt(state['rate'])} تومان."
         if cmd == "/price":
             return calc_price(Decimal(p[1]), Decimal(p[2]), Decimal(state["rate"]))
@@ -139,6 +153,7 @@ def admin_command(text):
         pass
     return ("دستورها:\n/resume آیدی\n/pause آیدی\n/add آیدی\n/remove آیدی\n"
             "/setrate 26000000\n/price وزن درصدِاجرت (مثال: /price 5.2 12)\n/status")
+
 
 def handle_callback(cb):
     tg("answerCallbackQuery", callback_query_id=cb["id"])
@@ -162,14 +177,16 @@ def handle_callback(cb):
     tg("editMessageText", chat_id=m["chat"]["id"], message_id=m["message_id"],
        text=m.get("text", "") + f"\n\n{result}")
 
+
 def handle(msg):
     uid = msg["from"]["id"]
     text = msg.get("text")
     if not text:
         return
+    print("پیام رسید از آیدی:", uid)
     if uid == ADMIN_ID:
-        if text.startswith("/"):
-            send(uid, admin_command(text))
+        send(uid, admin_command(text) if text.startswith("/")
+             else "شما ادمین هستید. برای دستورها بزنید /help")
         return
     name = msg["from"].get("first_name", "")
     username = msg["from"].get("username")
@@ -201,13 +218,26 @@ def handle(msg):
     else:
         send(uid, ans)
 
+
 def main():
-    print("ربات شروع شد")
+    me = tg("getMe")
+    if not me.get("ok"):
+        print("توکن اشتباه است:", me.get("description"))
+        raise SystemExit(1)
+    print("ربات متصل شد:", me["result"]["username"])
+    tg("deleteWebhook")
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        r = tg("sendMessage", chat_id=ADMIN_ID, text="✅ ربات روشن شد")
+        print("پیام به ادمین:", "ارسال شد" if r.get("ok") else r.get("description"))
     end = time.time() + RUN_SECONDS
     while time.time() < end:
         try:
             res = tg("getUpdates", offset=state["offset"], timeout=25,
                      allowed_updates=["message", "callback_query"])
+            if not res.get("ok"):
+                print("خطای تلگرام:", res.get("description"))
+                time.sleep(5)
+                continue
             for u in res.get("result", []):
                 state["offset"] = u["update_id"] + 1
                 try:
@@ -222,6 +252,7 @@ def main():
             print("خطای شبکه:", type(e).__name__)
             time.sleep(5)
     save_state()
+
 
 if __name__ == "__main__":
     main()
