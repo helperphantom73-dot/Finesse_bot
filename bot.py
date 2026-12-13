@@ -6,7 +6,27 @@ BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 ADMIN_ID = int(os.environ["ADMIN_ID"].strip())
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+GROQ_MODELS = []  # خودکار از حساب خوانده می‌شود
+SKIP_WORDS = ("whisper", "tts", "guard", "embed", "vision", "distil", "playai", "orpheus")
+PREFER = ("llama-3.3", "llama-4", "gpt-oss", "qwen", "llama-3.1", "kimi")
+
+
+def load_groq_models():
+    global GROQ_MODELS
+    if not GROQ_API_KEY:
+        return
+    try:
+        r = requests.get("https://api.groq.com/openai/v1/models",
+                         headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=30)
+        ids = [m["id"] for m in r.json().get("data", [])]
+    except Exception as e:
+        print("خواندن لیست مدل‌ها شکست خورد:", type(e).__name__)
+        return
+    print("مدل‌های حساب شما:", ids)
+    ids = [i for i in ids if not any(w in i.lower() for w in SKIP_WORDS)]
+    ids.sort(key=lambda i: next((n for n, p in enumerate(PREFER) if p in i.lower()), 99))
+    GROQ_MODELS = ids[:3]
+    print("مدل‌های انتخاب‌شده:", GROQ_MODELS)
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
 RUN_SECONDS = 270
 PROFIT_PCT = Decimal("0.07")
